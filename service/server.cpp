@@ -48,6 +48,13 @@ std::string UrlEncode(const std::string& str) {
     return result;
 }
 
+// Share ids come from ComputeSharedId: URL-safe base64 characters only, so no '/' or '.'
+bool IsValidShareId(const std::string& id) {
+    return !id.empty() && std::all_of(id.begin(), id.end(), [](char c) {
+        return isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
+    });
+}
+
 } // namespace
 
 struct TOptions {
@@ -414,6 +421,10 @@ private:
         } else if (path.find("/s/") == 0) {
             // redirect => /index.html?share={uriencode(sid)}
             auto shareId = path.substr(3); // after /s/
+            if (!IsValidShareId(shareId)) {
+                co_await Send404(response);
+                co_return;
+            }
             // file = path / shareId . kum
             std::filesystem::path shareFilePath = SharedLinksBaseCanonical / (shareId + ".kum");
             if (!std::filesystem::exists(shareFilePath) || !std::filesystem::is_regular_file(shareFilePath)) {
@@ -634,6 +645,10 @@ private:
             co_return;
         }
         auto shareId = it->second;
+        if (!IsValidShareId(shareId)) {
+            co_await Send404(response);
+            co_return;
+        }
         // file = path / shareId . kum
         std::filesystem::path shareFilePath = SharedLinksBaseCanonical / (shareId + ".kum");
         if (!std::filesystem::exists(shareFilePath) || !std::filesystem::is_regular_file(shareFilePath)) {
