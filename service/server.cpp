@@ -886,8 +886,9 @@ private:
 
         // Security check: ensure the relative path doesn't escape the base via ..
         // Do this BEFORE resolving symlinks to prevent path traversal attacks
+        // A path like "//x" stays absolute after stripping one slash, and base / absolute drops the base
         auto relStr = rel.generic_string();
-        if (relStr.find("..") != std::string::npos) {
+        if (rel.has_root_path() || relStr.find("..") != std::string::npos) {
             co_await Send404(response);
             co_return;
         }
@@ -900,6 +901,13 @@ private:
         fs::path target = fs::canonical(candidate, ec);
         if (ec) {
             // canonical failed - file doesn't exist or broken symlink
+            co_await Send404(response);
+            co_return;
+        }
+
+        // Symlinks inside the base must not lead out of it: compare path components, not a string prefix
+        fs::path inside = target.lexically_relative(baseCanonical);
+        if (inside.empty() || *inside.begin() == "..") {
             co_await Send404(response);
             co_return;
         }
