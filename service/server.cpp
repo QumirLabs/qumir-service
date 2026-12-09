@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <iostream>
@@ -50,7 +51,7 @@ std::string UrlEncode(const std::string& str) {
 
 // Share ids come from ComputeSharedId: URL-safe base64 characters only, so no '/' or '.'
 bool IsValidShareId(const std::string& id) {
-    return !id.empty() && std::all_of(id.begin(), id.end(), [](char c) {
+    return !id.empty() && id.size() <= 22 && std::all_of(id.begin(), id.end(), [](char c) {
         return isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_';
     });
 }
@@ -737,15 +738,20 @@ private:
         const llvm::json::Value* filesVal = obj->get("files");
         std::string shareId = ComputeSharedId(code, argsVal, stdinVal, filesVal);
 
-        // write code to file
         std::filesystem::path shareFilePath = SharedLinksBaseCanonical / (shareId + ".kum");
-        {
-            std::ofstream ofs(shareFilePath, std::ios::binary);
-            ofs << code;
-        }
-        // write metadata to .json
         std::filesystem::path shareMetaPath = SharedLinksBaseCanonical / (shareId + ".json");
-        {
+        bool codeExists = std::filesystem::exists(shareFilePath);
+        if (codeExists) {
+            // never replace another user's program: the same id is fine only for the same code
+            std::ifstream ifs(shareFilePath, std::ios::binary);
+            std::string old((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            if (old != code) {
+                co_await SendJson(response, "{\"error\":\"share id is already taken\"}", 409);
+                co_return;
+            }
+        }
+        // .json first and .kum last: a crash in between leaves no .kum that blocks a repeated POST
+        if (!std::filesystem::exists(shareMetaPath)) {
             llvm::json::Object metaObj;
             if (auto argsVal = obj->get("args")) {
                 metaObj["args"] = *argsVal;
@@ -763,6 +769,20 @@ private:
             }
             std::ofstream mofs(shareMetaPath, std::ios::binary);
             mofs << metaJson;
+            mofs.close();
+            if (!mofs) {
+                co_await SendJson(response, "{\"error\":\"failed to write share\"}", 500);
+                co_return;
+            }
+        }
+        if (!codeExists) {
+            std::ofstream ofs(shareFilePath, std::ios::binary);
+            ofs << code;
+            ofs.close();
+            if (!ofs) {
+                co_await SendJson(response, "{\"error\":\"failed to write share\"}", 500);
+                co_return;
+            }
         }
 
         std::string host;
@@ -806,11 +826,15 @@ private:
             toHash += filesStr;
         }
 
-        // compute sha1
+        // compute sha1: the digest comes as 40 hex chars, keep the first 16 bytes (128 bits)
         unsigned char hash[41];
         NUtils::SHA1Digest(reinterpret_cast<const unsigned char*>(toHash.data()), toHash.size(), hash);
-        // convert to hex
-        std::string sharedId = NUtils::Base64Encode(hash, 9);
+        const char* hex = reinterpret_cast<const char*>(hash);
+        unsigned char raw[16];
+        for (size_t i = 0; i < sizeof(raw); ++i) {
+            std::from_chars(hex + 2 * i, hex + 2 * i + 2, raw[i], 16);
+        }
+        std::string sharedId = NUtils::Base64Encode(raw, sizeof(raw));
         // make URL-safe: replace '+' with '-', '/' with '_', remove '='
         std::string hashHex;
         for (char c : sharedId) {
