@@ -343,6 +343,13 @@ private:
                 co_return;
             }
 
+            // Serve only listed examples: the path is a query parameter and must not name arbitrary files
+            auto titles = ExampleTitles();
+            if (!titles.contains(it->second)) {
+                co_await Send404(response);
+                co_return;
+            }
+
             // Build full path to .kum file
             std::filesystem::path kumPath = ExamplesBaseCanonical / it->second;
             if (!std::filesystem::exists(kumPath) || !std::filesystem::is_regular_file(kumPath)) {
@@ -356,7 +363,6 @@ private:
 
             llvm::json::Object result;
             result["code"] = code;
-            auto titles = ExampleTitles();
             if (auto title = titles.find(it->second); title != titles.end()) {
                 result["title"] = title->second;
             }
