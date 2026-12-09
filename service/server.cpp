@@ -905,13 +905,6 @@ private:
             co_return;
         }
 
-        // Symlinks inside the base must not lead out of it: compare path components, not a string prefix
-        fs::path inside = target.lexically_relative(baseCanonical);
-        if (inside.empty() || *inside.begin() == "..") {
-            co_await Send404(response);
-            co_return;
-        }
-
         // If requested a directory (without trailing slash), also try index.html
         if (fs::is_directory(target)) {
             target /= "index.html";
